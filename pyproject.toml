@@ -1,0 +1,24 @@
+[project]
+name = "x402-ramp-accounting-poc"
+version = "0.1.0"
+description = "x402 の per-call 決済イベントを会計・支出統制のレールに合流させる PoC（正規化 -> 複式仕訳 -> 統制 -> 月次突合）"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.5", "PyYAML>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+x402-ramp = "x402_ramp.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+addopts = "-q"

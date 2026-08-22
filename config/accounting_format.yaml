@@ -1,0 +1,49 @@
+# 会計ソフト取込フォーマット（汎用CSV 1系統）。
+# freee / MFクラウド想定の列名・列順はここだけで差し替える。コードは触らない。
+name: generic_journal_v1
+encoding: utf-8-sig       # 日本語会計ソフト向けに BOM 付き
+delimiter: ","
+date_format: "%Y/%m/%d"   # 内部は YYYY-MM-DD、出力時にこの書式へ変換
+amount_quantize: "0.01"
+include_statuses: [ok, flagged, blocked]   # 出力に含める control_status
+
+accounts:
+  credit_account: "1181"
+  credit_account_name: 暗号資産（USDC）
+  fallback_debit_account: "5290"
+  fallback_debit_account_name: 雑費（未分類）
+  uncategorized_category: uncategorized
+  unassigned_cost_center: unassigned
+
+columns:
+  - header: 取引日
+    field: date
+  - header: 仕訳行ID
+    field: line_id
+  - header: 貸借
+    field: side
+    values:
+      debit: 借方
+      credit: 貸方
+  - header: 勘定科目コード
+    field: account
+  - header: 勘定科目
+    field: account_name
+  - header: 補助科目
+    field: category
+  - header: 部門
+    field: cost_center
+  - header: 金額
+    field: amount
+  - header: 通貨
+    field: currency
+  - header: 摘要
+    field: memo
+  - header: 取引参照
+    field: tx_ref
+  - header: 統制ステータス
+    field: control_status
+    values:
+      ok: OK
+      blocked: BLOCKED
+      flagged: FLAGGED

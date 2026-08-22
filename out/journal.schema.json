@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "ControlStatus": {
+      "enum": [
+        "ok",
+        "blocked",
+        "flagged"
+      ],
+      "title": "ControlStatus",
+      "type": "string"
+    },
+    "JournalLine": {
+      "description": "仕訳行（1イベントから借方・貸方の2行）。",
+      "properties": {
+        "line_id": {
+          "title": "Line Id",
+          "type": "string"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "date": {
+          "title": "Date",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "account": {
+          "title": "Account",
+          "type": "string"
+        },
+        "account_name": {
+          "default": "",
+          "title": "Account Name",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "cost_center": {
+          "title": "Cost Center",
+          "type": "string"
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "title": "Amount"
+        },
+        "currency": {
+          "title": "Currency",
+          "type": "string"
+        },
+        "memo": {
+          "title": "Memo",
+          "type": "string"
+        },
+        "tx_ref": {
+          "default": "",
+          "title": "Tx Ref",
+          "type": "string"
+        },
+        "control_status": {
+          "$ref": "#/$defs/ControlStatus",
+          "default": "ok"
+        },
+        "control_rule": {
+          "default": "",
+          "title": "Control Rule",
+          "type": "string"
+        },
+        "control_reason": {
+          "default": "",
+          "title": "Control Reason",
+          "type": "string"
+        },
+        "vendor": {
+          "default": "",
+          "title": "Vendor",
+          "type": "string"
+        },
+        "agent_id": {
+          "default": "",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "month": {
+          "default": "",
+          "title": "Month",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line_id",
+        "event_id",
+        "date",
+        "side",
+        "account",
+        "category",
+        "cost_center",
+        "amount",
+        "currency",
+        "memo"
+      ],
+      "title": "JournalLine",
+      "type": "object"
+    },
+    "Side": {
+      "enum": [
+        "debit",
+        "credit"
+      ],
+      "title": "Side",
+      "type": "string"
+    }
+  },
+  "description": "journal.json のトップレベル構造。",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "lines": {
+      "items": {
+        "$ref": "#/$defs/JournalLine"
+      },
+      "title": "Lines",
+      "type": "array"
+    }
+  },
+  "required": [
+    "lines"
+  ],
+  "title": "JournalDocument",
+  "type": "object"
+}

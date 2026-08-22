@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# 中間ファイル（run-all で再生成される）。最終成果物の CSV/JSON はコミットする。
+out/raw_events.jsonl
+out/normalized.jsonl
+out/journal_draft.jsonl
+out/journal.jsonl

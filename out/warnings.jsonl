@@ -1,0 +1,6 @@
+{"code": "unknown_vendor", "event_id": "0x191b194d228d164dbcbd77611dc91402c5c03ac3", "source": "sample_payments.jsonl", "seq": 13, "message": "写像表に無い vendor: 'mystery-labs-api' -> uncategorized"}
+{"code": "unknown_vendor", "event_id": "0x94a200f8fc8278feb1b2a6be4a431ebd2817d731", "source": "sample_payments.jsonl", "seq": 14, "message": "写像表に無い vendor: 'mystery-labs-api' -> uncategorized"}
+{"code": "unknown_agent", "event_id": "0xcfcb48bf3607580b809194e553fbb8df9774e23c", "source": "sample_payments.jsonl", "seq": 15, "message": "写像表に無い agent_id: 'agent-unknown-99' -> unassigned"}
+{"code": "missing_tx_ref", "event_id": "ev_9dcf3be25a0d1e59705cf9fa2570fbe9", "source": "sample_payments.jsonl", "seq": 16, "message": "オンチェーン tx hash が無い（facilitator がログに tx を返していない）。 event_id を source+seq から生成: ev_9dcf3be25a0d1e59705cf9fa2570fbe9"}
+{"code": "missing_tx_ref", "event_id": "ev_d423e21f42b0e93da33c1edd6bee07ba", "source": "sample_payments.jsonl", "seq": 17, "message": "オンチェーン tx hash が無い（facilitator がログに tx を返していない）。 event_id を source+seq から生成: ev_d423e21f42b0e93da33c1edd6bee07ba"}
+{"code": "duplicate_event", "event_id": "0xf347c9ce21bcaa4a6ccfc06e8af147b1e779f57b", "source": "sample_payments.jsonl", "seq": 18, "message": "重複イベントを除外（既出: sample_payments.jsonl:3）"}

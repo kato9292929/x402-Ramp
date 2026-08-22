@@ -1,0 +1,15 @@
+# 支出統制ルール（作業指示書 5章そのまま）
+# 判定順: per_tx -> cost_center -> category（最初に超過したもので止める）
+per_tx:
+  default_max: 1.00           # USDC。1決済あたり上限
+  overrides:
+    compute: 5.00
+category_monthly:             # カテゴリ別・当月累計上限（UTC月境界）
+  data: 200.00
+  search: 50.00
+  compute: 500.00
+cost_center_monthly:          # cost center別・当月累計上限（UTC月境界）
+  research: 300.00
+  ops: 150.00
+on_violation:
+  mode: block                 # block=署名前に拒否 / flag=記録のみ（事後監査）

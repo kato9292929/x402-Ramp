@@ -1,0 +1,10 @@
+vendor,category,account,account_name
+acme-data-api,data,5210,データ仕入費
+weather-oracle,data,5210,データ仕入費
+chain-index-api,data,5210,データ仕入費
+serpstack-search,search,5220,検索API利用料
+websearch-mcp,search,5220,検索API利用料
+gpu-cloud-x,compute,5230,計算資源費
+inference-relay,compute,5230,計算資源費
+maps-geo-api,api,5240,外部API利用料
+translate-api,api,5240,外部API利用料
