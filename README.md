@@ -1,4 +1,6 @@
-# x402 × Ramp 会計台帳連携 PoC（仕訳出力まで）
+# x402 × Ramp 会計台帳連携 PoC
+
+第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（モック境界の差込口化）まで実装済み。
 
 x402 の per-call 決済イベントを、法人の会計・支出統制のレールに接続する最小構成。
 サンプル決済ログから **正規化 → 複式仕訳 → 支出統制（事前ブロック）→ 会計取込CSV/JSON → 月次突合**
@@ -45,6 +47,11 @@ PYTHONPATH=src python3 -m x402_ramp reconcile   # -> out/reconciliation.csv
 | `--config, -c` | `config` | 設定ディレクトリ |
 | `--out, -o` | `out` | 出力ディレクトリ |
 | `--mode` | `rules.yaml` の `on_violation.mode` | `block`（事前拒否）/ `flag`（事後監査） |
+| `--signer` | `mock` | 署名の差込口（`mock` / `x402`）。第9節参照 |
+| `--policy` | `config` | 統制ルールの供給元（`config` / `ramp`） |
+| `--ledger` | `file` | 会計台帳の書き出し先（`file` / `freee` / `mf`） |
+| `--chain` | `noop` | オンチェーン照合（`noop` / `rpc`） |
+| `--env-file` | `.env` | 環境変数ファイル（存在すれば読む。無くてもエラーにしない） |
 | `--lenient` | off | パースエラーを致命扱いにしない |
 | `--verbose, -v` | off | ログレベルを DEBUG に上げる（正規化の警告は既定でも標準エラーに出る） |
 
@@ -85,12 +92,17 @@ PYTHONPATH=src python3 -m x402_ramp reconcile   # -> out/reconciliation.csv
       ▼
 [3 統制 control.py]        per_tx → cost_center → category の順で上限判定
       │  wrapper.py        事前=署名前に authorize()。blocked なら署名しない
+      │  ports: PolicySource（ルール供給）/ SignerPort（署名）/ ChainVerifier（照合）
       ▼
 [4 突合 reconcile.py]      月次で誰が・何に・いくら／消化率・違反件数
       │
       ▼
 [出力 output.py]           journal.csv / journal.json / reconciliation.csv
+         ports: LedgerSink（file / 会計ソフトAPI）
 ```
+
+外部と接する4点は `src/x402_ramp/ports.py` のインターフェイス（差込口）になっている。
+既定は第1フェーズと同じ `mock / config / file / noop`。詳細は第9節。
 
 統制の置き場所は 2 箇所。
 
@@ -166,6 +178,7 @@ PYTHONPATH=src python3 -m x402_ramp reconcile   # -> out/reconciliation.csv
 | `out/journal.schema.json` | 上記の JSON Schema |
 | `out/reconciliation.csv` | 月次突合（`scope` = category / cost_center / vendor / agent / all） |
 | `out/warnings.jsonl` | 正規化の警告（未知 vendor・未知 agent・tx_ref 欠落・重複・未知通貨） |
+| `out/chain_verification.jsonl` | オンチェーン照合の結果（`--chain noop` 以外のときだけ生成） |
 
 `reconciliation.csv` の列:
 
@@ -209,21 +222,52 @@ tests/test_wrapper.py     blocked のとき mock_sign 未呼び出し（呼び�
 tests/test_output.py      CSVヘッダ検証・列マッピング・JSONスキーマ検証
 tests/test_reconcile.py   カテゴリ別合計＝借方合計 / 消化率 / 違反件数
 tests/test_e2e.py         run-all 一発通し + 突合一致 + フォーマット検証 + flag モード
+tests/test_ports.py       ポートの既定実装 / 未設定スタブの NotConfigured / レジストリ
+tests/test_cli_adapters.py 差込口フラグ / .env 読み込み / 終了コード
+tests/test_phase1_parity.py 既定フラグの run-all が第1フェーズ成果物とバイト一致
 ```
 
 合否の主指標は「金額の突合一致」と「統制ルールの判定正当性」。件数の多寡は合否条件に入れない。
 
 ---
 
-## 9. モック境界（実装していないところ）
+## 9. 差込口（ポート）と、実装していないところ
 
-* **Ramp 本体 API**: 取引の書き込み・ポリシーの読み取りは一切行っていない。
-  Ramp の支出統制モデル（カテゴリ / cost center / 上限）を `config/` に写しただけ。
-  境界は `wrapper.X402PaymentWrapper` と `config/` の 2 点で、実 API を足すならここに差し込む。
-* **x402 の実署名**: `wrapper.MockSigner` が呼び出し回数を数えるだけ。実際の
-  `PAYMENT-SIGNATURE` 生成・402 応答の処理は行わない。
-* **会計ソフトへの実連携**: CSV / JSON をファイルに書くところまで。API 取込はしない。
-* **オンチェーン読取**: ログの `amount` を信頼する。RPC は叩かない。
+第2フェーズ P0 で、4つのモック境界を**実装差替え可能なポート**にした。判定ロジック
+（統制ルール・仕訳生成・突合）はポート化の対象外で、第1フェーズから一切変更していない。
+
+| ポート | 役割 | 既定実装 | 実接続（未実装スタブ） |
+|---|---|---|---|
+| `SignerPort` | x402 の署名 | `MockSignerAdapter`（呼び出し回数を数えるだけ） | `X402Signer`（P1・testnet 先行） |
+| `PolicySource` | 統制ルールの供給元 | `ConfigPolicySource`（`config/rules.yaml`） | `RampPolicySource`（P2） |
+| `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | `FreeeLedgerSink` / `MfLedgerSink`（P3） |
+| `ChainVerifier` | オンチェーン照合 | `NoopChainVerifier`（ログの値を信頼） | `RpcChainVerifier` |
+
+* 切替は CLI フラグ（`--signer` / `--policy` / `--ledger` / `--chain`）。既定は現行どおり。
+* 実装は `src/x402_ramp/adapters/`、名前解決は `adapters/registry.py`。
+* 鍵・トークンは**環境変数のみ**（`.env.example` を参照。`.env` は `.gitignore` 済み）。
+  コードにも `config/` にも秘密情報を書かない。
+* 未設定の実接続を選ぶと `NotConfigured` で**即終了**（終了コード 2、不足している環境変数名を表示）。
+  設定は揃っているが実装がまだのものは終了コード 3。既定経路には影響しない。
+* `--chain noop` 以外を指定したときだけ `out/chain_verification.jsonl` を出力する。
+
+```bash
+# 既定（＝第1フェーズと同一の出力）
+PYTHONPATH=src python3 -m x402_ramp run-all
+
+# 未設定の実接続を選ぶと、何が足りないかを言って止まる
+PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
+# error: X402Signer: 必要な設定が未指定です（X402_SIGNER_KEY, X402_NETWORK, X402_FACILITATOR_URL）。...
+```
+
+### まだ実装していないこと
+
+* **x402 の実署名（P1）**: `PAYMENT-SIGNATURE` 生成・402 応答の処理・tx hash の書き戻しは未実装。
+  testnet と署名鍵が揃ってから着手する。
+* **Ramp 本体 API（P2）**: ポリシー読取・取引書込ともに未実装。
+  **日本の事業者で利用可能かの確認が前提**で、それまでは `--policy config` のまま。
+* **会計ソフト連携（P3）**: freee / MF いずれも未実装。勘定科目・課税区分の税務確認が済むまで本番連携はしない。
+* **オンチェーン照合**: RPC は叩かない。ログの `amount` を信頼する。
 * **LLM**: 呼び出し 0 回（設計上ゼロ）。分類は写像表、判定はルール。金額判定と仕訳生成に
   モデルのぶれを入れない。ランニングコストは実質 $0（ローカル実行・ファイル入出力のみ）。
 
