@@ -103,6 +103,67 @@ class AccountingFormat(BaseModel):
         return [c.header for c in self.columns]
 
 
+class RampPolicyFields(BaseModel):
+    """Ramp の応答から値を取り出すパス（ドット区切り）。"""
+
+    id: str = "id"
+    name: str = "display_name"
+    interval: str = "restrictions.interval"
+    monthly_amount: str = "restrictions.limit.amount"
+    per_tx_amount: str = "restrictions.transaction_amount_limit.amount"
+    currency: str = "restrictions.limit.currency_code"
+
+
+class RampPolicyConfig(BaseModel):
+    paths: list[str] = ["/developer/v1/spend-programs", "/developer/v1/limits"]
+    items_key: str = "data"
+    next_key: str = "page.next"
+    page_size_param: str = "page_size"
+    page_size: int = 100
+    fields: RampPolicyFields = RampPolicyFields()
+    monthly_intervals: list[str] = ["MONTHLY", "MONTH", "monthly"]
+    amount_divisor: Decimal = Decimal("100")
+    on_failure: str = "cache_then_config"   # cache_then_config / config / fail
+
+    @field_validator("amount_divisor", mode="before")
+    @classmethod
+    def _d(cls, v):
+        return _dec(v)
+
+
+class RampTransactionsConfig(BaseModel):
+    write_path: str = "/developer/v1/transactions"
+    idempotency_header: str = "Idempotency-Key"
+    amount_multiplier: Decimal = Decimal("100")
+
+    @field_validator("amount_multiplier", mode="before")
+    @classmethod
+    def _d(cls, v):
+        return _dec(v)
+
+
+class RampConfig(BaseModel):
+    """config/ramp_api.yaml。ファイルが無ければこの既定値を使う。"""
+
+    base_url: str = "https://demo-api.ramp.com"
+    token_path: str = "/developer/v1/token"
+    scopes: list[str] = ["spend_programs:read", "limits:read", "transactions:read"]
+    timeout_seconds: float = 15.0
+    retries: int = 2
+    policy: RampPolicyConfig = RampPolicyConfig()
+    transactions: RampTransactionsConfig = RampTransactionsConfig()
+
+
+@dataclass(frozen=True)
+class RampMapping:
+    """Ramp のオブジェクト ID と社内キーの対応。"""
+
+    ramp_id: str
+    kind: str            # category / cost_center
+    internal_key: str
+    ramp_name: str = ""
+
+
 @dataclass(frozen=True)
 class VendorMapping:
     vendor: str
@@ -124,6 +185,8 @@ class Config:
     fmt: AccountingFormat
     vendors: dict[str, VendorMapping] = field(default_factory=dict)
     agents: dict[str, AgentMapping] = field(default_factory=dict)
+    ramp: RampConfig = field(default_factory=RampConfig)
+    ramp_mapping: dict[str, RampMapping] = field(default_factory=dict)
 
     @property
     def accounts(self) -> Accounts:
@@ -175,6 +238,38 @@ def load_agent_cost_center(path: Path) -> dict[str, AgentMapping]:
     return out
 
 
+def load_ramp_config(path: Path) -> RampConfig:
+    """config/ramp_api.yaml。無ければ既定値。"""
+    if not path.exists():
+        return RampConfig()
+    return RampConfig.model_validate(load_yaml(path))
+
+
+def load_ramp_mapping(path: Path) -> dict[str, RampMapping]:
+    """config/ramp_mapping.csv。無ければ空（写像が無い ID は無視される）。"""
+    out: dict[str, RampMapping] = {}
+    if not path.exists():
+        return out
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(_strip_comments(fh)):
+            ramp_id = (row.get("ramp_id") or "").strip()
+            if not ramp_id:
+                continue
+            out[ramp_id] = RampMapping(
+                ramp_id=ramp_id,
+                kind=(row.get("kind") or "").strip(),
+                internal_key=(row.get("internal_key") or "").strip(),
+                ramp_name=(row.get("ramp_name") or "").strip(),
+            )
+    return out
+
+
+def _strip_comments(lines):
+    for line in lines:
+        if not line.lstrip().startswith("#"):
+            yield line
+
+
 def load_config(config_dir: Path | str = DEFAULT_CONFIG_DIR) -> Config:
     config_dir = Path(config_dir)
     return Config(
@@ -182,4 +277,6 @@ def load_config(config_dir: Path | str = DEFAULT_CONFIG_DIR) -> Config:
         fmt=load_accounting_format(config_dir / "accounting_format.yaml"),
         vendors=load_vendor_category(config_dir / "vendor_category.csv"),
         agents=load_agent_cost_center(config_dir / "agent_cost_center.csv"),
+        ramp=load_ramp_config(config_dir / "ramp_api.yaml"),
+        ramp_mapping=load_ramp_mapping(config_dir / "ramp_mapping.csv"),
     )

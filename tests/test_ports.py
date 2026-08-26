@@ -27,8 +27,9 @@ from x402_ramp.adapters import (
 )
 from x402_ramp.adapters.chain import RPC_ENV
 from x402_ramp.adapters.ledger import FREEE_ENV, MF_ENV
-from x402_ramp.adapters.policy import RAMP_ENV
+from x402_ramp.adapters.policy import RAMP_ENV, RAMP_REQUIRED_ENV
 from x402_ramp.adapters.signers import X402_ENV, X402_REQUIRED_ENV
+from x402_ramp.config import load_config
 from x402_ramp.control import ControlEngine
 from x402_ramp.journalize import journalize
 from x402_ramp.models import ControlStatus, ViolationMode
@@ -151,7 +152,7 @@ def test_noop_chain_verifier_skips_without_touching_amounts():
     "factory, env_names",
     [
         (lambda: X402Signer(), X402_REQUIRED_ENV),
-        (lambda: RampPolicySource(CONFIG_DIR), RAMP_ENV),
+        (lambda: RampPolicySource(CONFIG_DIR), RAMP_REQUIRED_ENV),
         (lambda: RpcChainVerifier(), RPC_ENV),
     ],
 )
@@ -169,13 +170,15 @@ def test_ledger_stubs_raise_not_configured_without_env(sink_cls, env_names, tmp_
 
 
 def test_configured_stub_fails_loudly_as_not_implemented(monkeypatch):
-    """設定は揃っているが実装がまだの差込口（P2/P3）は NotImplementedError で明示的に落ちる。"""
-    for name in RAMP_ENV:
+    """設定は揃っているが実装がまだの差込口（P3）は NotImplementedError で明示的に落ちる。"""
+    import tempfile
+
+    for name in FREEE_ENV:
         monkeypatch.setenv(name, "dummy")
-    source = RampPolicySource(CONFIG_DIR)
-    assert isinstance(source, PolicySource)
-    with pytest.raises(NotImplementedError, match="P2"):
-        source.load()
+    with tempfile.TemporaryDirectory() as tmp:
+        sink = FreeeLedgerSink(tmp, load_config(CONFIG_DIR).fmt)
+        with pytest.raises(NotImplementedError, match="P3"):
+            sink.write([])
 
 
 def test_not_configured_message_names_the_missing_variables():

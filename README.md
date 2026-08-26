@@ -1,6 +1,6 @@
 # x402 × Ramp 会計台帳連携 PoC
 
-第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（差込口化）／P1（x402 実署名・testnet）まで実装済み。
+第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（差込口化）／P1（x402 実署名・testnet）／P2（Ramp API・sandbox）まで実装済み。
 
 x402 の per-call 決済イベントを、法人の会計・支出統制のレールに接続する最小構成。
 サンプル決済ログから **正規化 → 複式仕訳 → 支出統制（事前ブロック）→ 会計取込CSV/JSON → 月次突合**
@@ -231,6 +231,8 @@ tests/test_x402_client.py  署名->verify->settle と失敗系の分類（ロー
 tests/test_x402_signer.py  blocked で署名器を呼ばない / 失敗時の累計ロールバック
 tests/test_settlement.py   tx hash の書き戻しと settlements.jsonl
 tests/test_e2e_x402.py     run-all --signer x402 の通し（実鍵なし）
+tests/test_ramp_policy.py  Ramp の上限 -> Rules 写像 / キャッシュ・config フォールバック
+tests/test_ramp_ledger.py  Ramp への書込・冪等性（再実行で重複しない）・エラー時の再送可能性
 ```
 
 合否の主指標は「金額の突合一致」と「統制ルールの判定正当性」。件数の多寡は合否条件に入れない。
@@ -245,11 +247,11 @@ tests/test_e2e_x402.py     run-all --signer x402 の通し（実鍵なし）
 | ポート | 役割 | 既定実装 | 実接続（未実装スタブ） |
 |---|---|---|---|
 | `SignerPort` | x402 の署名 | `MockSignerAdapter`（呼び出し回数を数えるだけ） | **`X402Signer`（P1 実装済み・testnet 既定）** |
-| `PolicySource` | 統制ルールの供給元 | `ConfigPolicySource`（`config/rules.yaml`） | `RampPolicySource`（P2） |
-| `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | `FreeeLedgerSink` / `MfLedgerSink`（P3） |
+| `PolicySource` | 統制ルールの供給元 | `ConfigPolicySource`（`config/rules.yaml`） | **`RampPolicySource`（P2 実装済み・sandbox 既定）** |
+| `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | **`RampLedgerSink`（P2）** / `FreeeLedgerSink`・`MfLedgerSink`（P3） |
 | `ChainVerifier` | オンチェーン照合 | `NoopChainVerifier`（ログの値を信頼） | `RpcChainVerifier` |
 
-* 切替は CLI フラグ（`--signer` / `--policy` / `--ledger` / `--chain`）。既定は現行どおり。
+* 切替は CLI フラグ（`--signer {mock,x402}` / `--policy {config,ramp}` / `--ledger {file,ramp,freee,mf}` / `--chain {noop,rpc}`）。既定は現行どおり。
 * 実装は `src/x402_ramp/adapters/`、名前解決は `adapters/registry.py`。
 * 鍵・トークンは**環境変数のみ**（`.env.example` を参照。`.env` は `.gitignore` 済み）。
   コードにも `config/` にも秘密情報を書かない。
@@ -325,6 +327,58 @@ X402_SIGNER_KEY=0x... PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
 # [control] 決済不成立 1件 / 仕訳から除外した行 2
 ```
 
+### P2: Ramp API 連携（sandbox / 契約ベース）
+
+**先に結論**: Ramp API が日本の事業者で使えるかは**確認できていない**（下記）。よって本 PoC は
+**sandbox と契約ベースの実装まで**とし、本番接続はしない。
+
+#### 提供地域の確認結果
+
+| 項目 | 結果 |
+|---|---|
+| 一次情報の確認 | **できなかった**。`ramp.com` / `docs.ramp.com` / `support.ramp.com` はこの開発環境の egress から到達不可 |
+| 二次情報（2026年時点の複数のレビュー記事） | 一致して「**米国で登記された法人**（LLC / C-corp / S-corp / LP）」を要件としている。米国内での事業実体・米国の事業用銀行口座・米国の物理住所を求める記述もある。カナダ法人も対象とする記述あり |
+| 日本法人向けの提供 | 言及している情報は見つからなかった |
+| 判断 | **日本法人が本番利用できる見込みは低い。未確認のまま本番接続はしない。** Ramp の担当者に直接確認するまでは sandbox 止まり |
+
+もう1つ確認できたこと: **Ramp API に「外部の決済トランザクションを直接作成する」公開エンドポイントは確認できなかった。**
+Accounting ガイドで確認できる書込系は accounting fields / vendors / GL accounts / syncs で、
+transactions は Ramp カード決済に由来する読み取り対象として説明されている。
+そのため書込先のパスは `config/ramp_api.yaml` の `transactions.write_path` に外出しし、
+実エンドポイントが判明したら差し替えるだけにしてある。
+
+#### 実装
+
+確認できた契約（sandbox `https://demo-api.ramp.com` / 本番 `https://api.ramp.com`、
+OAuth2 client_credentials、`POST /developer/v1/token`、Bearer トークン、`/developer/v1/...`）に対して実装:
+
+* `ramp_client.py` — トークン取得（Basic 認証 + form）とキャッシュ（`expires_in` から 5 分の安全マージン）、
+  ページング、GET のみリトライ、書込はリトライしない
+* `RampPolicySource` — 上限を取得して `Rules` に写像。`config/ramp_mapping.csv`（Ramp ID → 社内キー）で対応付け、
+  写像に無い ID は警告して無視。Ramp が返さない項目（per-tx の既定値・違反時モード）は
+  `config/rules.yaml` の値を保つ。月次以外の interval は取り込まない
+* `RampLedgerSink` — 成立した支出を1決済＝1リクエストで送る（借方行のみ、blocked は送らない）
+
+#### 取得失敗時のフォールバック（確定）
+
+`config/ramp_api.yaml` の `policy.on_failure` で決める。**既定は `cache_then_config`＝決済を止めない。**
+
+| 設定 | 挙動 |
+|---|---|
+| `cache_then_config`（既定） | 直近に取得できたルール（`out/ramp_policy_cache.json`）→ 無ければ `config/rules.yaml`。いずれも警告を出す |
+| `config` | 常に `config/rules.yaml` へフォールバック |
+| `fail` | 例外で実行を止める |
+
+ポリシー取得の失敗で全決済がブロックされる方が事故が大きいと判断した。ただし
+「上限が古いまま決済が通る」リスクは残るので、警告の検知は運用側で必要。
+
+#### 冪等性（二重書込の防止）
+
+1. **ローカル送信台帳** `out/ramp_sent.jsonl` — `tx_ref`（無ければ `event_id`）をキーに、送信済みは再実行でも送らない
+2. **`Idempotency-Key` ヘッダ** — 台帳が失われた場合の保険
+
+API エラーのときは送信済みにせず、次回の実行で再送できる状態のまま残す。
+
 ### まだ実装していないこと
 * **x402 の本番接続**: 実際の testnet 決済は、鍵・ネットワーク・facilitator を差せば動く状態にしてある。
   ただし**この開発環境の egress からは `https://x402.org/facilitator` に到達できない**ため、
@@ -339,8 +393,9 @@ X402_SIGNER_KEY=0x... PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
 
 ## 10. リスク・未確認
 
-* **Ramp API 連携**: 本体 API への取引書き込み／ポリシー読取の可否は未確認。提供地域（日本での利用可否）も未確認。
-  告知段階として扱い、本 PoC はモック境界で止めている。
+* **Ramp API 連携**: 提供地域（日本の事業者が使えるか）は**未確認**。二次情報では米国（一部カナダ）登記法人が
+  要件とされており、日本法人での本番利用は見込み薄。外部決済トランザクションを書き込む公開エンドポイントも
+  確認できていない。よって sandbox・契約ベースの実装に留め、本番接続はしていない（第9節に詳細）。
 * **税務的妥当性**: 生成した仕訳の勘定科目・課税区分の税務的妥当性は未確認。
   `config/vendor_category.csv` と `accounting_format.yaml` の勘定はスキーマ検証用のサンプル。税務判定はしない。
 * **通貨・換算**: USDC→JPY は参考値。レート出所（`fx_rate_source`）と取得時刻（`fx_fetched_at`）を
@@ -371,9 +426,12 @@ X402_SIGNER_KEY=0x... PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
 | 残作業 | 内容 |
 |---|---|
 | **提供地域** | 日本の事業者で利用可能かの確認（第10節参照）。不可なら本番接続はしない |
-| 資格情報 | `RAMP_API_KEY` / `RAMP_API_SECRET`（sandbox: `https://demo-api.ramp.com`） |
-| 写像の確定 | Ramp のカテゴリ・cost center・上限 と 社内キーの対応表 |
-| 書込先の確定 | Ramp API に「外部決済を直接書き込む」公開エンドポイントは確認できていない（第10節） |
+| 資格情報 | `RAMP_API_KEY`（client_id）/ `RAMP_API_SECRET`（client_secret）。既定の接続先は sandbox `https://demo-api.ramp.com` |
+| sandbox の払い出し | Ramp のアカウントマネージャに sandbox 環境を依頼（顧客向け・要請ベース） |
+| 写像の確定 | `config/ramp_mapping.csv` の `ramp_id` を sandbox の実 ID に差し替え |
+| 応答フィールドの確認 | `config/ramp_api.yaml` の `policy.paths` / `policy.fields` を実際の応答に合わせる |
+| 書込先の確定 | `transactions.write_path`。外部決済を書き込む公開エンドポイントは未確認（第9節） |
+| 本番移行 | `RAMP_API_BASE=https://api.ramp.com`。ただし**提供地域の確認が先** |
 
 ### P3: 会計ソフト
 
