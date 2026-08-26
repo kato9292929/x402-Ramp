@@ -1,0 +1,41 @@
+# 会計ソフト連携の契約（P3）。freee と MF の両方を実装してあり、採用の選択は後回しでよい。
+#
+# freee 会計（一次情報で確認できた範囲）:
+#   POST https://api.freee.co.jp/api/1/manual_journals （振替伝票）
+#   Authorization: Bearer <token>
+#   body: {company_id, issue_date, adjustment, details:[{entry_side, account_item_code|account_item_id,
+#          tax_code, amount, description, ...}]}
+#   2026年5月の仕様変更で account_item_id は必須ではなくなり、コード指定（account_item_code 等）が可能。
+#
+# マネーフォワード クラウド会計Plus:
+#   API は提供されているが、仕様書は利用者向けの提供（公開されていない）。
+#   したがってパスと項目名は下記で差し替える前提の暫定値。
+#
+# 送信先は sandbox / テスト環境のみ。本番連携は勘定科目・課税区分の税務確認が済むまで行わない。
+
+send_unit: per_event          # per_event（1決済=1仕訳） / daily_batch（発生日ごとにまとめる）
+# 送る金額は仕訳行の元通貨（USDC）。円換算の記帳レートは会計側の運用に従う方針で、
+# 本 PoC では確定しない（第1フェーズからの未確認事項）。円建て起票の変換規則は本番連携前に決める。
+fallback_to_file: true        # API エラー時に out/ の CSV・JSON へ退避する
+sent_ledger: ledger_sent.jsonl
+unsent_ledger: ledger_unsent.jsonl
+timeout_seconds: 15
+retries: 0                    # 書込はリトライしない（重複起票の回避）
+
+freee:
+  base_url: https://api.freee.co.jp
+  journal_path: /api/1/manual_journals
+  account_field: account_item_code     # ID 指定に切り替えるなら account_item_id
+  tax_code: 0                          # 暫定（対象外）。税理士確認まで本番に出さない
+  adjustment: false
+  amount_decimals: 2                   # 送るのは元通貨（USDC）なので小数2桁。
+                                       # 円建てで起票するなら 0 にし、換算規則をセットで決める
+  idempotency_header: ""               # freee に公開の冪等キーは確認できていない
+
+mf:
+  base_url: https://api.biz.moneyforward.com
+  journal_path: /accounting/v1/journals   # ※ 暫定。公式仕様の確認後に差し替える
+  account_field: account_code
+  tax_code: "対象外"
+  amount_decimals: 2
+  idempotency_header: Idempotency-Key

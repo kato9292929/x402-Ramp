@@ -170,15 +170,15 @@ def test_ledger_stubs_raise_not_configured_without_env(sink_cls, env_names, tmp_
 
 
 def test_configured_stub_fails_loudly_as_not_implemented(monkeypatch):
-    """設定は揃っているが実装がまだの差込口（P3）は NotImplementedError で明示的に落ちる。"""
-    import tempfile
+    """設定は揃っているが実装がまだの差込口（オンチェーン照合）は NotImplementedError で落ちる。"""
+    from conftest import make_event
 
-    for name in FREEE_ENV:
-        monkeypatch.setenv(name, "dummy")
-    with tempfile.TemporaryDirectory() as tmp:
-        sink = FreeeLedgerSink(tmp, load_config(CONFIG_DIR).fmt)
-        with pytest.raises(NotImplementedError, match="P3"):
-            sink.write([])
+    for name in RPC_ENV:
+        monkeypatch.setenv(name, "https://rpc.example/testnet")
+    verifier = RpcChainVerifier()
+    assert isinstance(verifier, ChainVerifier)
+    with pytest.raises(NotImplementedError, match="未実装"):
+        verifier.verify(make_event("ev1"))
 
 
 def test_not_configured_message_names_the_missing_variables():
