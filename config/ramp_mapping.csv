@@ -1,0 +1,9 @@
+# Ramp のオブジェクト ID と社内キーの橋渡し。
+# kind: category = カテゴリ月次上限 / cost_center = cost center 月次上限
+# ramp_id は sandbox の実 ID に差し替える。ramp_name は照合用の控え（任意）。
+ramp_id,kind,internal_key,ramp_name
+sp_data_feeds,category,data,Data feeds
+sp_search_apis,category,search,Search APIs
+sp_compute,category,compute,Compute
+lim_research,cost_center,research,Research team
+lim_ops,cost_center,ops,Ops team

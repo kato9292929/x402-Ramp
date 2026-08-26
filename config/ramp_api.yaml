@@ -1,0 +1,49 @@
+# Ramp API 連携の契約（P2）。
+#
+# 公式ドキュメント（docs.ramp.com）で確認できた事実:
+#   - 環境: sandbox https://demo-api.ramp.com / production https://api.ramp.com
+#   - 認証: OAuth2 client_credentials。POST /developer/v1/token に
+#           Authorization: Basic base64(client_id:client_secret) と
+#           Content-Type: application/x-www-form-urlencoded で grant_type / scope を送る
+#   - トークン有効期限は約10日（expires_in 秒）、レート制限は 100 req/min
+#   - 業務エンドポイントは /developer/v1/... の下
+#
+# 未確認（＝ここを差し替えれば実接続できるようにしてある）:
+#   - ポリシー（上限）取得エンドポイントの正確なパスと応答フィールド
+#   - 「外部決済トランザクションを Ramp に書き込む」公開エンドポイントの有無
+#   詳細は README「10. リスク・未確認」を参照。
+
+base_url: https://demo-api.ramp.com     # RAMP_API_BASE で上書き可（既定は sandbox）
+token_path: /developer/v1/token
+scopes:
+  - spend_programs:read
+  - limits:read
+  - transactions:read
+timeout_seconds: 15
+retries: 2
+
+policy:
+  # 上限の供給元。両方叩いて統合する（存在しないパスは 404 を許容してスキップ）
+  paths:
+    - /developer/v1/spend-programs
+    - /developer/v1/limits
+  items_key: data          # 一覧応答の配列が入っているキー
+  next_key: page.next      # ページングのカーソル（無ければ 1 ページで終わり）
+  page_size_param: page_size
+  page_size: 100
+  fields:                  # 応答から値を取り出すパス（ドット区切り）
+    id: id
+    name: display_name
+    interval: restrictions.interval
+    monthly_amount: restrictions.limit.amount
+    per_tx_amount: restrictions.transaction_amount_limit.amount
+    currency: restrictions.limit.currency_code
+  monthly_intervals: [MONTHLY, MONTH, monthly]
+  amount_divisor: 100      # Ramp の金額は最小単位（cents）で返る想定
+  on_failure: cache_then_config   # cache_then_config / config / fail
+
+transactions:
+  # ※ 公開仕様が未確認のため既定値は「契約の置き場所」。実エンドポイントが分かったら差し替える。
+  write_path: /developer/v1/transactions
+  idempotency_header: Idempotency-Key
+  amount_multiplier: 100   # 通貨単位 -> 最小単位

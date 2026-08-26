@@ -12,6 +12,7 @@ from ..config import AccountingFormat, Rules
 from ..ports import ChainVerifier, LedgerSink, PolicySource, SignerPort
 from .chain import NoopChainVerifier, RpcChainVerifier
 from .ledger import FileLedgerSink, FreeeLedgerSink, MfLedgerSink
+from .ramp_ledger import RampLedgerSink
 from .policy import ConfigPolicySource, RampPolicySource
 from .signers import MockSignerAdapter, X402Signer
 
@@ -29,6 +30,7 @@ LEDGERS: dict[str, Callable[[Path, AccountingFormat], LedgerSink]] = {
     "file": FileLedgerSink,
     "freee": FreeeLedgerSink,
     "mf": MfLedgerSink,
+    "ramp": RampLedgerSink,
 }
 CHAINS: dict[str, Callable[[], ChainVerifier]] = {
     "noop": NoopChainVerifier,

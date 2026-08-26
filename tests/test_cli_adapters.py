@@ -40,6 +40,7 @@ def test_defaults_are_phase1_adapters():
     ("--policy", "ramp"),
     ("--ledger", "freee"),
     ("--ledger", "mf"),
+    ("--ledger", "ramp"),
     ("--chain", "rpc"),
 ])
 def test_unconfigured_adapter_exits_cleanly(flag, value, tmp_path, capsys):

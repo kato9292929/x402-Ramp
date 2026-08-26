@@ -2,6 +2,7 @@
 from .chain import NoopChainVerifier, RpcChainVerifier
 from .ledger import FileLedgerSink, FreeeLedgerSink, MfLedgerSink
 from .policy import ConfigPolicySource, RampPolicySource
+from .ramp_ledger import RampLedgerSink
 from .registry import (
     DEFAULTS,
     Adapters,
@@ -28,6 +29,7 @@ __all__ = [
     "MfLedgerSink",
     "ConfigPolicySource",
     "RampPolicySource",
+    "RampLedgerSink",
     "MockSignerAdapter",
     "X402Signer",
 ]
