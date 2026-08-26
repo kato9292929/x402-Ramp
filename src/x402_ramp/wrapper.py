@@ -14,6 +14,12 @@ from .models import ControlStatus, NormalizedEvent
 SignFn = Callable[[NormalizedEvent], str]
 
 
+def as_sign_fn(signer) -> SignFn:
+    """SignerPort（.sign を持つ）と素の Callable のどちらでも受けられるようにする。"""
+    sign = getattr(signer, "sign", None)
+    return sign if callable(sign) else signer
+
+
 class PaymentBlocked(RuntimeError):
     def __init__(self, decision: Decision):
         super().__init__(f"blocked by {decision.rule}: {decision.reason}")
@@ -55,6 +61,9 @@ class X402PaymentWrapper:
     engine: ControlEngine
     sign_fn: SignFn
 
+    def __post_init__(self) -> None:
+        self._sign = as_sign_fn(self.sign_fn)
+
     def authorize(self, event: NormalizedEvent) -> Decision:
         """署名前に統制ルールを評価する。累計の更新もここで確定する。"""
         return self.engine.evaluate(event)
@@ -66,5 +75,5 @@ class X402PaymentWrapper:
             if raise_on_block:
                 raise PaymentBlocked(decision)
             return PaymentResult(decision=decision, signature=None)
-        signature = self.sign_fn(event)
+        signature = self._sign(event)
         return PaymentResult(decision=decision, signature=signature)

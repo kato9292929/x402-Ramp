@@ -2,32 +2,27 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
-from dataclasses import dataclass
-from decimal import Decimal
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, Sequence
 
 from . import control as control_mod
+from .adapters import DEFAULTS, Adapters, build_adapters
+from .adapters.registry import CHAINS, LEDGERS, POLICIES, SIGNERS
 from .config import Config, load_config
 from .control import ControlEngine
 from .ingest import ingest_paths
 from .journalize import journalize, totals_by_side
-from .models import ControlStatus, JournalLine, NormalizedEvent, Side, ViolationMode, Warning_
+from .models import ControlStatus, JournalLine, NormalizedEvent, Side, ViolationMode
 from .normalize import normalize_events
-from .output import (
-    read_jsonl,
-    validate_csv_header,
-    validate_csv_rows,
-    validate_journal_json,
-    write_jsonl,
-    write_journal_csv,
-    write_journal_json,
-    write_journal_schema,
-)
+from .output import read_jsonl, write_jsonl
+from .ports import NotConfigured, VerifyStatus
 from .reconcile import reconcile, write_reconciliation_csv
-from .wrapper import MockSigner, X402PaymentWrapper
+from .settings import load_dotenv
+from .wrapper import X402PaymentWrapper
 
 DEFAULT_INPUT = "samples/sample_payments.jsonl"
 DEFAULT_OUT = "out"
@@ -76,9 +71,28 @@ class Paths:
     def reconciliation(self) -> Path:
         return self.out / "reconciliation.csv"
 
+    @property
+    def chain_verification(self) -> Path:
+        return self.out / "chain_verification.jsonl"
+
+
+def write_verifications(path: Path, verifications) -> Path:
+    """オンチェーン照合結果を JSONL に落とす（noop のときは呼ばれない）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        for v in verifications:
+            fh.write(json.dumps({
+                "event_id": v.event_id,
+                "status": v.status.value,
+                "tx_ref": v.tx_ref,
+                "observed_amount": None if v.observed_amount is None else str(v.observed_amount),
+                "reason": v.reason,
+            }, ensure_ascii=False) + "\n")
+    return path
+
 
 # --- 各ステップ -------------------------------------------------------------
-def step_ingest(args, config: Config, paths: Paths):
+def step_ingest(args, config: Config, paths: Paths, adapters: Adapters):
     result = ingest_paths(args.input, strict=not args.lenient)
     write_jsonl(paths.raw, result.events)
     print(f"[ingest] {result.count} events / parse errors: {len(result.errors)} -> {paths.raw}")
@@ -88,7 +102,7 @@ def step_ingest(args, config: Config, paths: Paths):
     return result
 
 
-def step_normalize(args, config: Config, paths: Paths):
+def step_normalize(args, config: Config, paths: Paths, adapters: Adapters):
     from .models import RawEvent
 
     raw_events = read_jsonl(paths.raw, RawEvent)
@@ -104,7 +118,7 @@ def step_normalize(args, config: Config, paths: Paths):
     return result
 
 
-def step_journalize(args, config: Config, paths: Paths):
+def step_journalize(args, config: Config, paths: Paths, adapters: Adapters):
     events = read_jsonl(paths.normalized, NormalizedEvent)
     lines = journalize(events, config)
     write_jsonl(paths.draft, lines)
@@ -113,15 +127,27 @@ def step_journalize(args, config: Config, paths: Paths):
     return lines
 
 
-def step_control(args, config: Config, paths: Paths):
+def step_control(args, config: Config, paths: Paths, adapters: Adapters):
     events = read_jsonl(paths.normalized, NormalizedEvent)
     lines = read_jsonl(paths.draft, JournalLine)
-    mode = ViolationMode(args.mode) if args.mode else config.rules.mode
-    engine = ControlEngine(rules=config.rules, mode=mode)
 
-    # 事前ブロック境界を実際に通す: blocked のとき mock_sign は呼ばれない。
-    signer = MockSigner()
-    wrapper = X402PaymentWrapper(engine=engine, sign_fn=signer)
+    # ポリシーは PolicySource 経由で受け取る（既定は config/rules.yaml）
+    rules = adapters.rules()
+    mode = ViolationMode(args.mode) if args.mode else rules.mode
+    engine = ControlEngine(rules=rules, mode=mode)
+
+    # オンチェーン照合（既定 noop = ログの値を信頼する）
+    verifications = [adapters.chain.verify(event) for event in events]
+    mismatches = [v for v in verifications if v.is_problem]
+    if any(v.status is not VerifyStatus.SKIPPED for v in verifications):
+        write_verifications(paths.chain_verification, verifications)
+        print(f"[control] chain={adapters.chain.name} 照合 {len(verifications)}件 / 不一致 {len(mismatches)}件"
+              f" -> {paths.chain_verification}")
+    for v in mismatches:
+        print(f"  ! chain mismatch {v.event_id} {v.reason}", file=sys.stderr)
+
+    # 事前ブロック境界を実際に通す: blocked のとき署名器は呼ばれない。
+    wrapper = X402PaymentWrapper(engine=engine, sign_fn=adapters.signer)
     decisions = {}
     for event in sorted(events, key=lambda e: (e.ts, e.event_id)):
         result = wrapper.pay(event)
@@ -133,29 +159,30 @@ def step_control(args, config: Config, paths: Paths):
     counts: dict[str, int] = {}
     for d in decisions.values():
         counts[d.status.value] = counts.get(d.status.value, 0) + 1
-    print(f"[control] mode={mode.value} {counts} / signed={signer.call_count} -> {paths.journal}")
+    signed = getattr(adapters.signer, "call_count", None)
+    signed_text = "" if signed is None else f" / signed={signed}"
+    print(f"[control] mode={mode.value} signer={adapters.signer.name} policy={adapters.policy.name} "
+          f"{counts}{signed_text} -> {paths.journal}")
     for d in decisions.values():
         if d.status is not ControlStatus.OK:
             print(f"  ! {d.status.value} {d.event_id} [{d.rule}] {d.reason}")
     return stamped
 
 
-def step_export(args, config: Config, paths: Paths):
+def step_export(args, config: Config, paths: Paths, adapters: Adapters):
     lines = read_jsonl(paths.journal, JournalLine)
-    write_journal_csv(paths.journal_csv, lines, config.fmt)
-    write_journal_json(paths.journal_json, lines)
-    write_journal_schema(paths.schema)
-    validate_csv_header(paths.journal_csv, config.fmt)
-    rows = validate_csv_rows(paths.journal_csv, config.fmt)
-    doc = validate_journal_json(paths.journal_json)
-    print(f"[export] csv rows={rows} (header/型検証 OK) -> {paths.journal_csv}")
-    print(f"[export] json lines={len(doc.lines)} (スキーマ検証 OK) -> {paths.journal_json}")
+    result = adapters.ledger.write(lines)
+    for artifact in result.artifacts:
+        print(f"[export] sink={result.sink} -> {artifact}")
+    print(f"[export] written={result.written} skipped={result.skipped}"
+          f"{' errors=' + str(result.errors) if result.errors else ''}")
     return lines
 
 
-def step_reconcile(args, config: Config, paths: Paths):
+def step_reconcile(args, config: Config, paths: Paths, adapters: Adapters):
     lines = read_jsonl(paths.journal, JournalLine)
-    report = reconcile(lines, config)
+    # 上限は統制で使ったものと同じ供給元（PolicySource）から取る
+    report = reconcile(lines, replace(config, rules=adapters.rules()))
     write_reconciliation_csv(paths.reconciliation, report)
     print(f"[reconcile] {len(report.buckets)} rows -> {paths.reconciliation}")
     for b in report.buckets:
@@ -168,13 +195,13 @@ def step_reconcile(args, config: Config, paths: Paths):
     return report
 
 
-def step_run_all(args, config: Config, paths: Paths):
-    step_ingest(args, config, paths)
-    step_normalize(args, config, paths)
-    step_journalize(args, config, paths)
-    step_control(args, config, paths)
-    step_export(args, config, paths)
-    return step_reconcile(args, config, paths)
+def step_run_all(args, config: Config, paths: Paths, adapters: Adapters):
+    step_ingest(args, config, paths, adapters)
+    step_normalize(args, config, paths, adapters)
+    step_journalize(args, config, paths, adapters)
+    step_control(args, config, paths, adapters)
+    step_export(args, config, paths, adapters)
+    return step_reconcile(args, config, paths, adapters)
 
 
 STEPS = {
@@ -199,6 +226,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", "-o", default=DEFAULT_OUT, help="出力ディレクトリ")
     parser.add_argument("--mode", choices=["block", "flag"], default=None,
                         help="統制モード（rules.yaml の on_violation.mode を上書き）")
+    parser.add_argument("--signer", choices=sorted(SIGNERS), default=DEFAULTS["signer"],
+                        help="署名の差込口（既定: mock = 実署名しない）")
+    parser.add_argument("--policy", choices=sorted(POLICIES), default=DEFAULTS["policy"],
+                        help="統制ルールの供給元（既定: config = config/rules.yaml）")
+    parser.add_argument("--ledger", choices=sorted(LEDGERS), default=DEFAULTS["ledger"],
+                        help="会計台帳の書き出し先（既定: file = CSV/JSON）")
+    parser.add_argument("--chain", choices=sorted(CHAINS), default=DEFAULTS["chain"],
+                        help="オンチェーン照合（既定: noop = ログの値を信頼）")
+    parser.add_argument("--env-file", default=".env", help="環境変数ファイル（存在すれば読む）")
     parser.add_argument("--lenient", action="store_true", help="パースエラーを致命扱いにしない")
     parser.add_argument("--verbose", "-v", action="store_true")
     return parser
@@ -210,8 +246,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
     )
+    load_dotenv(args.env_file)
     config = load_config(args.config)
     paths = Paths(out=Path(args.out))
     paths.out.mkdir(parents=True, exist_ok=True)
-    STEPS[args.command](args, config, paths)
+    try:
+        adapters = build_adapters(
+            signer=args.signer, policy=args.policy, ledger=args.ledger, chain=args.chain,
+            config_dir=Path(args.config), out_dir=paths.out, fmt=config.fmt,
+        )
+    except NotConfigured as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not adapters.is_default:
+        print(f"[adapters] {adapters.summary}")
+    try:
+        STEPS[args.command](args, config, paths, adapters)
+    except NotImplementedError as exc:
+        # 設定は揃っているが実装がまだの差込口（P1〜P3）を踏んだ場合
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
     return 0

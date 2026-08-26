@@ -1,3 +1,6 @@
+.env
+.env.local
+
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -10,3 +13,4 @@ out/raw_events.jsonl
 out/normalized.jsonl
 out/journal_draft.jsonl
 out/journal.jsonl
+out/chain_verification.jsonl
