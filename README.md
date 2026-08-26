@@ -1,6 +1,6 @@
 # x402 × Ramp 会計台帳連携 PoC
 
-第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（モック境界の差込口化）まで実装済み。
+第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（差込口化）／P1（x402 実署名・testnet）まで実装済み。
 
 x402 の per-call 決済イベントを、法人の会計・支出統制のレールに接続する最小構成。
 サンプル決済ログから **正規化 → 複式仕訳 → 支出統制（事前ブロック）→ 会計取込CSV/JSON → 月次突合**
@@ -179,6 +179,7 @@ PYTHONPATH=src python3 -m x402_ramp reconcile   # -> out/reconciliation.csv
 | `out/reconciliation.csv` | 月次突合（`scope` = category / cost_center / vendor / agent / all） |
 | `out/warnings.jsonl` | 正規化の警告（未知 vendor・未知 agent・tx_ref 欠落・重複・未知通貨） |
 | `out/chain_verification.jsonl` | オンチェーン照合の結果（`--chain noop` 以外のときだけ生成） |
+| `out/settlements.jsonl` | 決済の成否（`--signer x402` のときだけ生成。settled / failed / not_attempted） |
 
 `reconciliation.csv` の列:
 
@@ -225,6 +226,11 @@ tests/test_e2e.py         run-all 一発通し + 突合一致 + フォーマッ�
 tests/test_ports.py       ポートの既定実装 / 未設定スタブの NotConfigured / レジストリ
 tests/test_cli_adapters.py 差込口フラグ / .env 読み込み / 終了コード
 tests/test_phase1_parity.py 既定フラグの run-all が第1フェーズ成果物とバイト一致
+tests/test_x402_protocol.py x402 v2 のヘッダ・型・最小単位変換
+tests/test_x402_client.py  署名->verify->settle と失敗系の分類（ローカル偽 facilitator）
+tests/test_x402_signer.py  blocked で署名器を呼ばない / 失敗時の累計ロールバック
+tests/test_settlement.py   tx hash の書き戻しと settlements.jsonl
+tests/test_e2e_x402.py     run-all --signer x402 の通し（実鍵なし）
 ```
 
 合否の主指標は「金額の突合一致」と「統制ルールの判定正当性」。件数の多寡は合否条件に入れない。
@@ -238,7 +244,7 @@ tests/test_phase1_parity.py 既定フラグの run-all が第1フェーズ成果
 
 | ポート | 役割 | 既定実装 | 実接続（未実装スタブ） |
 |---|---|---|---|
-| `SignerPort` | x402 の署名 | `MockSignerAdapter`（呼び出し回数を数えるだけ） | `X402Signer`（P1・testnet 先行） |
+| `SignerPort` | x402 の署名 | `MockSignerAdapter`（呼び出し回数を数えるだけ） | **`X402Signer`（P1 実装済み・testnet 既定）** |
 | `PolicySource` | 統制ルールの供給元 | `ConfigPolicySource`（`config/rules.yaml`） | `RampPolicySource`（P2） |
 | `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | `FreeeLedgerSink` / `MfLedgerSink`（P3） |
 | `ChainVerifier` | オンチェーン照合 | `NoopChainVerifier`（ログの値を信頼） | `RpcChainVerifier` |
@@ -260,10 +266,70 @@ PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
 # error: X402Signer: 必要な設定が未指定です（X402_SIGNER_KEY, X402_NETWORK, X402_FACILITATOR_URL）。...
 ```
 
-### まだ実装していないこと
+### P1: x402 実署名（testnet）
 
-* **x402 の実署名（P1）**: `PAYMENT-SIGNATURE` 生成・402 応答の処理・tx hash の書き戻しは未実装。
-  testnet と署名鍵が揃ってから着手する。
+`--signer x402` で、署名 → facilitator `/verify` → `/settle` までを実行する。
+プロトコルは coinbase/x402 の仕様（v2）に対して実装している。
+
+| 項目 | 既定値 | 環境変数 |
+|---|---|---|
+| ネットワーク | `eip155:84532`（Base Sepolia） | `X402_NETWORK`（`base-sepolia` とも書ける） |
+| facilitator | `https://x402.org/facilitator`（公開 testnet・APIキー不要） | `X402_FACILITATOR_URL` |
+| 署名鍵 | **必須・既定なし** | `X402_SIGNER_KEY` |
+
+```
+[402 応答] PAYMENT-REQUIRED (base64 JSON) から PaymentRequirements を選ぶ
+      ▼
+[署名]     EIP-3009 transferWithAuthorization を EIP-712 で署名（eth-account）
+      ▼    ※ 統制で blocked のイベントはここに到達しない（問題B の強制点）
+[/verify]  facilitator が検証（べき等なのでリトライする）
+      ▼
+[/settle]  facilitator がブロードキャスト（非べき等なのでリトライしない）
+      ▼
+[書き戻し] 確定した transaction hash を tx_ref に書き戻す（event_id / line_id は変えない）
+```
+
+* 金額は `PaymentRequirements.amount`（最小単位）と、統制済みの `event.amount` を突き合わせて
+  一致しなければ**署名しない**（`protocol_error`）。
+* 実署名には `eth-account` が要る（任意依存: `pip install 'x402-ramp-accounting-poc[x402]'`）。
+  未インストールなら `NotConfigured` で止まる。`--signer mock` は依存なしで従来どおり動く。
+
+#### 失敗系の扱い
+
+| 失敗 | `error_kind` | 挙動 |
+|---|---|---|
+| 署名できない（鍵・HSM・EIP-712 失敗） | `signature_failed` | facilitator を呼ばない |
+| 検証で残高不足 | `insufficient_funds` | `/settle` を呼ばない |
+| 検証拒否（その他） | `verification_failed` | 同上 |
+| 決済が確定しない | `settlement_failed` | tx hash なし |
+| タイムアウト | `timeout` | `/settle` はリトライしない（二重決済回避） |
+| facilitator の HTTP エラー | `network_error` | 同上 |
+| 402 が返らない / ヘッダ不正 / 金額不一致 | `protocol_error` | 署名前に停止 |
+
+決済が成立しなかったイベントは、
+
+1. `out/settlements.jsonl` に `status=failed` と理由を記録し、警告を標準エラーに出す
+2. 承認時に足した**当月累計を戻す**（`ControlEngine.rollback`。判定ロジック自体は不変）
+3. **仕訳に起票しない**（発生していない取引を台帳に載せないため、その行を除外する）
+
+`control_status` は統制判定の結果（`ok` / `blocked` / `flagged`）のままにしている。
+決済の成否は別軸なので `settlements.jsonl` に分けた。第1フェーズの出力形式を変えないための判断でもある。
+
+#### 出力
+
+`--signer mock`（既定）では `settlements.jsonl` は生成されず、出力は第1フェーズと完全に同一。
+
+```bash
+X402_SIGNER_KEY=0x... PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
+# [control] settlements {'settled': 2, 'failed': 1, 'not_attempted': 1} -> out/settlements.jsonl
+# [control] 決済不成立 1件 / 仕訳から除外した行 2
+```
+
+### まだ実装していないこと
+* **x402 の本番接続**: 実際の testnet 決済は、鍵・ネットワーク・facilitator を差せば動く状態にしてある。
+  ただし**この開発環境の egress からは `https://x402.org/facilitator` に到達できない**ため、
+  テストは同一 HTTP 契約のローカル偽 facilitator（`tests/fake_x402.py`）で行っている。
+  実 testnet での1件成立は、外に出られる環境＋testnet USDC を入れた鍵で確認する必要がある。
 * **Ramp 本体 API（P2）**: ポリシー読取・取引書込ともに未実装。
   **日本の事業者で利用可能かの確認が前提**で、それまでは `--policy config` のまま。
 * **会計ソフト連携（P3）**: freee / MF いずれも未実装。勘定科目・課税区分の税務確認が済むまで本番連携はしない。
@@ -283,3 +349,37 @@ PYTHONPATH=src python3 -m x402_ramp run-all --signer x402
   突合はその検出手段だが、オンチェーン照合そのものは本 PoC の範囲外。
 * **問題C・D**: 判断の責任（C）と与信・後払い（D）は範囲外。扱うのは支出範囲の拘束（B）のみ。
 * **範囲外**: マルチテナント・権限管理・UI（CLI とファイル出力のみ）。
+
+---
+
+## 11. LIVE 化に必要な残作業
+
+コード側は「本番の資格情報を差すだけ」の状態まで来ている。残りは**鍵・エンドポイント・確認**の3種類。
+
+### P1: x402（実署名）
+
+| 残作業 | 内容 |
+|---|---|
+| testnet 鍵 | `X402_SIGNER_KEY`（Base Sepolia、testnet USDC を入れた使い捨てアカウント） |
+| 疎通 | `https://x402.org/facilitator` に到達できる環境で `GET /supported` を確認 |
+| 実決済1件 | testnet で少額決済を1件成立させ、tx hash が突合レポートに出ることを確認 |
+| 本番移行 | 本番ネットワーク（`eip155:8453`）と本番 facilitator の選定、鍵管理（HSM/KMS）の設計 |
+| 監視 | `settlements.jsonl` の `failed` を検知する運用（現状は警告出力のみ） |
+
+### P2: Ramp
+
+| 残作業 | 内容 |
+|---|---|
+| **提供地域** | 日本の事業者で利用可能かの確認（第10節参照）。不可なら本番接続はしない |
+| 資格情報 | `RAMP_API_KEY` / `RAMP_API_SECRET`（sandbox: `https://demo-api.ramp.com`） |
+| 写像の確定 | Ramp のカテゴリ・cost center・上限 と 社内キーの対応表 |
+| 書込先の確定 | Ramp API に「外部決済を直接書き込む」公開エンドポイントは確認できていない（第10節） |
+
+### P3: 会計ソフト
+
+| 残作業 | 内容 |
+|---|---|
+| **税務確認** | 勘定科目・課税区分の妥当性を税理士に確認（未確認のまま本番連携しない） |
+| 採用の選択 | freee か MF クラウドか |
+| 資格情報 | freee: `FREEE_API_TOKEN` / `FREEE_COMPANY_ID`、MF: `MF_API_TOKEN` / `MF_OFFICE_ID` |
+| マスタ突合 | 勘定科目コード・税区分コードを実環境の ID に合わせる |

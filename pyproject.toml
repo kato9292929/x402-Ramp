@@ -7,6 +7,7 @@ dependencies = ["pydantic>=2.5", "PyYAML>=6.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4"]
+x402 = ["eth-account>=0.13"]   # P1: x402 の実署名（EIP-712 / EIP-3009）
 
 [project.scripts]
 x402-ramp = "x402_ramp.cli:main"

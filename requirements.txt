@@ -1,3 +1,6 @@
 pydantic>=2.5
 PyYAML>=6.0
 pytest>=7.4
+
+# P1（x402 実署名）の任意依存。未インストールでも mock 署名では動く。
+eth-account>=0.13

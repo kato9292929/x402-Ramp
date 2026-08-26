@@ -39,6 +39,20 @@ class NotConfigured(RuntimeError):
         super().__init__(message)
 
 
+class SignerError(RuntimeError):
+    """署名・決済の失敗（署名失敗 / タイムアウト / 残高不足など）。
+
+    統制違反ではない。ラッパーはこれを捕まえて「決済が起きなかった」ものとして扱い、
+    統制エンジンの当月累計から戻す。
+    """
+
+    def __init__(self, kind: str, reason: str, event_id: str = ""):
+        self.kind = kind
+        self.reason = reason
+        self.event_id = event_id
+        super().__init__(f"[{kind}] {reason}")
+
+
 # --- 結果オブジェクト ------------------------------------------------------
 @dataclass(frozen=True)
 class WriteResult:
@@ -118,6 +132,7 @@ class ChainVerifier(Protocol):
 
 __all__ = [
     "NotConfigured",
+    "SignerError",
     "WriteResult",
     "VerifyStatus",
     "VerifyResult",

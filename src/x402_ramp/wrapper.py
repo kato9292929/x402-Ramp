@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from .control import ControlEngine, Decision
 from .models import ControlStatus, NormalizedEvent
+from .ports import SignerError
 
 SignFn = Callable[[NormalizedEvent], str]
 
@@ -30,10 +31,16 @@ class PaymentBlocked(RuntimeError):
 class PaymentResult:
     decision: Decision
     signature: Optional[str] = None
+    error_kind: str = ""
+    error_reason: str = ""
 
     @property
     def signed(self) -> bool:
         return self.signature is not None
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.error_kind)
 
 
 @dataclass
@@ -75,5 +82,13 @@ class X402PaymentWrapper:
             if raise_on_block:
                 raise PaymentBlocked(decision)
             return PaymentResult(decision=decision, signature=None)
-        signature = self._sign(event)
+        try:
+            signature = self._sign(event)
+        except SignerError as exc:
+            # 決済が成立しなかった。承認時に足した当月累計を戻す。
+            self.engine.rollback(event)
+            return PaymentResult(
+                decision=decision, signature=None,
+                error_kind=exc.kind, error_reason=exc.reason,
+            )
         return PaymentResult(decision=decision, signature=signature)
