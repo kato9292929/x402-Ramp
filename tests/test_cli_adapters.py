@@ -92,3 +92,18 @@ def test_env_example_lists_every_adapter_variable():
     for line in text.splitlines():
         if "=" in line and not line.strip().startswith("#"):
             assert line.strip().endswith("="), line
+
+
+def test_ledger_adapters_receive_the_config_directory(tmp_path, monkeypatch):
+    """--config で指定したディレクトリが会計ソフト系の sink にも渡ること。"""
+    from x402_ramp.adapters import build_ledger
+    from x402_ramp.config import load_config
+
+    monkeypatch.setenv("FREEE_API_TOKEN", "t")
+    monkeypatch.setenv("FREEE_COMPANY_ID", "1")
+    config = load_config(ROOT / "config")
+    sink = build_ledger("freee", tmp_path, config.fmt, ROOT / "config")
+    assert sink.config_dir == ROOT / "config"
+    assert sink.software.journal_path == "/api/1/manual_journals"
+    # config_dir を持たない sink（file）にも同じ呼び出しで通る
+    assert build_ledger("file", tmp_path, config.fmt, ROOT / "config").name == "file"

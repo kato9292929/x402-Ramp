@@ -1,6 +1,6 @@
 # x402 × Ramp 会計台帳連携 PoC
 
-第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（差込口化）／P1（x402 実署名・testnet）／P2（Ramp API・sandbox）まで実装済み。
+第1フェーズ（仕訳出力まで）＋ 第2フェーズ P0（差込口化）／P1（x402 実署名・testnet）／P2（Ramp API・sandbox）／P3（会計ソフト・テスト環境）まで実装済み。
 
 x402 の per-call 決済イベントを、法人の会計・支出統制のレールに接続する最小構成。
 サンプル決済ログから **正規化 → 複式仕訳 → 支出統制（事前ブロック）→ 会計取込CSV/JSON → 月次突合**
@@ -233,6 +233,7 @@ tests/test_settlement.py   tx hash の書き戻しと settlements.jsonl
 tests/test_e2e_x402.py     run-all --signer x402 の通し（実鍵なし）
 tests/test_ramp_policy.py  Ramp の上限 -> Rules 写像 / キャッシュ・config フォールバック
 tests/test_ramp_ledger.py  Ramp への書込・冪等性（再実行で重複しない）・エラー時の再送可能性
+tests/test_accounting_ledger.py freee/MF のペイロード・送信単位・再送防止・ファイル退避・丸め警告
 ```
 
 合否の主指標は「金額の突合一致」と「統制ルールの判定正当性」。件数の多寡は合否条件に入れない。
@@ -248,7 +249,7 @@ tests/test_ramp_ledger.py  Ramp への書込・冪等性（再実行で重複し
 |---|---|---|---|
 | `SignerPort` | x402 の署名 | `MockSignerAdapter`（呼び出し回数を数えるだけ） | **`X402Signer`（P1 実装済み・testnet 既定）** |
 | `PolicySource` | 統制ルールの供給元 | `ConfigPolicySource`（`config/rules.yaml`） | **`RampPolicySource`（P2 実装済み・sandbox 既定）** |
-| `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | **`RampLedgerSink`（P2）** / `FreeeLedgerSink`・`MfLedgerSink`（P3） |
+| `LedgerSink` | 会計台帳の書き出し先 | `FileLedgerSink`（CSV/JSON + 検証） | **`RampLedgerSink`（P2）/ `FreeeLedgerSink`・`MfLedgerSink`（P3）** |
 | `ChainVerifier` | オンチェーン照合 | `NoopChainVerifier`（ログの値を信頼） | `RpcChainVerifier` |
 
 * 切替は CLI フラグ（`--signer {mock,x402}` / `--policy {config,ramp}` / `--ledger {file,ramp,freee,mf}` / `--chain {noop,rpc}`）。既定は現行どおり。
@@ -379,6 +380,44 @@ OAuth2 client_credentials、`POST /developer/v1/token`、Bearer トークン、`
 
 API エラーのときは送信済みにせず、次回の実行で再送できる状態のまま残す。
 
+### P3: 会計ソフト連携（freee / MF・テスト環境のみ）
+
+freee と MF の両方を実装してある（採用の選択は後回しでよい）。**送信先はテスト環境のみ。**
+勘定科目・課税区分の税務的妥当性は未確認なので、**本番連携の前に税理士確認が要る**。
+
+| | freee 会計 | MF クラウド会計Plus |
+|---|---|---|
+| フラグ | `--ledger freee` | `--ledger mf` |
+| 契約 | `POST /api/1/manual_journals`（振替伝票）。Bearer トークン | `POST {journal_path}`（**公式仕様が非公開のため暫定**） |
+| 環境変数 | `FREEE_API_TOKEN` / `FREEE_COMPANY_ID` | `MF_API_TOKEN` / `MF_OFFICE_ID` |
+| 明細 | `details[]`（`entry_side` / `account_item_code` / `tax_code` / `amount`） | `items[]`（`side` / `account_code` / `tax_category` / `amount`） |
+
+freee は 2026年5月の仕様変更で `account_item_id` が必須ではなくなり、コード指定ができる。
+本 PoC は `config/vendor_category.csv` の勘定コードをそのまま `account_item_code` に載せている
+（`config/accounting_api.yaml` の `account_field` で ID 指定に切り替え可能）。
+
+MF は API 自体は提供されているが**仕様書が利用者向けの提供で公開されていない**ため、
+パスと項目名は `config/accounting_api.yaml` で差し替える前提の暫定値にしてある。
+
+#### 送信単位・再送防止・フォールバック
+
+| 項目 | 実装 |
+|---|---|
+| 送信単位 | `send_unit: per_event`（1決済=1仕訳、既定）/ `daily_batch`（発生日ごとに1仕訳） |
+| 再送防止 | `out/ledger_sent.jsonl` に送信済みキー（`tx_ref` → 無ければ `event_id`、日次なら日付）を積む。sink ごとに独立 |
+| 冪等キー | `idempotency_header` が設定されていればヘッダに載せる（MF は設定済み、freee は公開の冪等キーを確認できず空） |
+| blocked | 送らない（決済が成立していないため） |
+| API エラー | `out/journal.csv` / `journal.json` に**退避**し、未送信分を `out/ledger_unsent.jsonl` に記録。送信済みにはしないので復旧後に再送できる |
+| リトライ | しない（重複起票の回避） |
+
+#### 金額の扱い（未解決の論点）
+
+送るのは仕訳行の**元通貨（USDC）**の金額。円換算の記帳レートは第1フェーズから一貫して
+「会計側の運用に従う」としており、本 PoC では確定しない。
+`amount_decimals` を 0（円建て想定）にすると端数が落ちるが、**黙って落とさない**：
+丸めが発生した行は警告に出す（`rounding_warnings`）。円建てで起票するなら、
+レート源・端数処理・`amount_decimals` をセットで決める必要がある。
+
 ### まだ実装していないこと
 * **x402 の本番接続**: 実際の testnet 決済は、鍵・ネットワーク・facilitator を差せば動く状態にしてある。
   ただし**この開発環境の egress からは `https://x402.org/facilitator` に到達できない**ため、
@@ -386,7 +425,8 @@ API エラーのときは送信済みにせず、次回の実行で再送でき�
   実 testnet での1件成立は、外に出られる環境＋testnet USDC を入れた鍵で確認する必要がある。
 * **Ramp 本体 API（P2）**: ポリシー読取・取引書込ともに未実装。
   **日本の事業者で利用可能かの確認が前提**で、それまでは `--policy config` のまま。
-* **会計ソフト連携（P3）**: freee / MF いずれも未実装。勘定科目・課税区分の税務確認が済むまで本番連携はしない。
+* **会計ソフトの本番連携（P3）**: 実装はテスト環境向けの契約ベースまで。
+  勘定科目・課税区分の税務確認が済むまで本番には出さない。MF は公式仕様が非公開のため暫定。
 * **オンチェーン照合**: RPC は叩かない。ログの `amount` を信頼する。
 * **LLM**: 呼び出し 0 回（設計上ゼロ）。分類は写像表、判定はルール。金額判定と仕訳生成に
   モデルのぶれを入れない。ランニングコストは実質 $0（ローカル実行・ファイル入出力のみ）。
@@ -438,6 +478,9 @@ API エラーのときは送信済みにせず、次回の実行で再送でき�
 | 残作業 | 内容 |
 |---|---|
 | **税務確認** | 勘定科目・課税区分の妥当性を税理士に確認（未確認のまま本番連携しない） |
-| 採用の選択 | freee か MF クラウドか |
-| 資格情報 | freee: `FREEE_API_TOKEN` / `FREEE_COMPANY_ID`、MF: `MF_API_TOKEN` / `MF_OFFICE_ID` |
-| マスタ突合 | 勘定科目コード・税区分コードを実環境の ID に合わせる |
+| 採用の選択 | freee か MF クラウドか（両方実装済みなのでフラグの切り替えだけ） |
+| 資格情報 | freee: `FREEE_API_TOKEN` / `FREEE_COMPANY_ID`、MF: `MF_API_TOKEN` / `MF_OFFICE_ID`（いずれもテスト環境） |
+| MF の仕様入手 | MF クラウド会計Plus の API 仕様は利用者向け提供。入手して `config/accounting_api.yaml` の `journal_path` と項目名を確定 |
+| マスタ突合 | 勘定科目コード・税区分コードを実環境の値に合わせる（`config/vendor_category.csv` / `accounting_api.yaml`） |
+| **円換算の確定** | 記帳を円建てにするなら、レート源・取得時刻・端数処理・`amount_decimals` をセットで決める |
+| 未送信の監視 | `out/ledger_unsent.jsonl` を検知する運用 |

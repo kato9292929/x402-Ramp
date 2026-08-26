@@ -164,6 +164,34 @@ class RampMapping:
     ramp_name: str = ""
 
 
+class AccountingSoftwareConfig(BaseModel):
+    """freee / MF それぞれの接続先と項目名。"""
+
+    base_url: str
+    journal_path: str
+    account_field: str = "account_item_code"
+    tax_code: object = 0
+    adjustment: bool = False
+    amount_decimals: int = 0
+    idempotency_header: str = ""
+
+
+class AccountingApiConfig(BaseModel):
+    """config/accounting_api.yaml。ファイルが無ければこの既定値を使う。"""
+
+    send_unit: str = "per_event"            # per_event / daily_batch
+    fallback_to_file: bool = True
+    sent_ledger: str = "ledger_sent.jsonl"
+    unsent_ledger: str = "ledger_unsent.jsonl"
+    timeout_seconds: float = 15.0
+    retries: int = 0
+    freee: AccountingSoftwareConfig = AccountingSoftwareConfig(
+        base_url="https://api.freee.co.jp", journal_path="/api/1/manual_journals")
+    mf: AccountingSoftwareConfig = AccountingSoftwareConfig(
+        base_url="https://api.biz.moneyforward.com", journal_path="/accounting/v1/journals",
+        account_field="account_code", tax_code="対象外", idempotency_header="Idempotency-Key")
+
+
 @dataclass(frozen=True)
 class VendorMapping:
     vendor: str
@@ -187,6 +215,7 @@ class Config:
     agents: dict[str, AgentMapping] = field(default_factory=dict)
     ramp: RampConfig = field(default_factory=RampConfig)
     ramp_mapping: dict[str, RampMapping] = field(default_factory=dict)
+    accounting_api: AccountingApiConfig = field(default_factory=AccountingApiConfig)
 
     @property
     def accounts(self) -> Accounts:
@@ -238,6 +267,13 @@ def load_agent_cost_center(path: Path) -> dict[str, AgentMapping]:
     return out
 
 
+def load_accounting_api_config(path: Path) -> AccountingApiConfig:
+    """config/accounting_api.yaml。無ければ既定値。"""
+    if not path.exists():
+        return AccountingApiConfig()
+    return AccountingApiConfig.model_validate(load_yaml(path))
+
+
 def load_ramp_config(path: Path) -> RampConfig:
     """config/ramp_api.yaml。無ければ既定値。"""
     if not path.exists():
@@ -279,4 +315,5 @@ def load_config(config_dir: Path | str = DEFAULT_CONFIG_DIR) -> Config:
         agents=load_agent_cost_center(config_dir / "agent_cost_center.csv"),
         ramp=load_ramp_config(config_dir / "ramp_api.yaml"),
         ramp_mapping=load_ramp_mapping(config_dir / "ramp_mapping.csv"),
+        accounting_api=load_accounting_api_config(config_dir / "accounting_api.yaml"),
     )
