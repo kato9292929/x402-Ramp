@@ -28,7 +28,7 @@ from x402_ramp.adapters import (
 from x402_ramp.adapters.chain import RPC_ENV
 from x402_ramp.adapters.ledger import FREEE_ENV, MF_ENV
 from x402_ramp.adapters.policy import RAMP_ENV
-from x402_ramp.adapters.signers import X402_ENV
+from x402_ramp.adapters.signers import X402_ENV, X402_REQUIRED_ENV
 from x402_ramp.control import ControlEngine
 from x402_ramp.journalize import journalize
 from x402_ramp.models import ControlStatus, ViolationMode
@@ -150,7 +150,7 @@ def test_noop_chain_verifier_skips_without_touching_amounts():
 @pytest.mark.parametrize(
     "factory, env_names",
     [
-        (lambda: X402Signer(), X402_ENV),
+        (lambda: X402Signer(), X402_REQUIRED_ENV),
         (lambda: RampPolicySource(CONFIG_DIR), RAMP_ENV),
         (lambda: RpcChainVerifier(), RPC_ENV),
     ],
@@ -169,18 +169,18 @@ def test_ledger_stubs_raise_not_configured_without_env(sink_cls, env_names, tmp_
 
 
 def test_configured_stub_fails_loudly_as_not_implemented(monkeypatch):
-    for name in X402_ENV:
+    """設定は揃っているが実装がまだの差込口（P2/P3）は NotImplementedError で明示的に落ちる。"""
+    for name in RAMP_ENV:
         monkeypatch.setenv(name, "dummy")
-    signer = X402Signer()
-    assert isinstance(signer, SignerPort)
-    with pytest.raises(NotImplementedError, match="P1"):
-        signer.sign(make_event("ev1"))
+    source = RampPolicySource(CONFIG_DIR)
+    assert isinstance(source, PolicySource)
+    with pytest.raises(NotImplementedError, match="P2"):
+        source.load()
 
 
 def test_not_configured_message_names_the_missing_variables():
     with pytest.raises(NotConfigured) as excinfo:
         X402Signer()
     message = str(excinfo.value)
-    for name in X402_ENV:
-        assert name in message
+    assert "X402_SIGNER_KEY" in message
     assert "--signer mock" in message

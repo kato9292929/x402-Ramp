@@ -7,12 +7,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from typing import Optional
+
 from ..models import NormalizedEvent
 from ..ports import NotConfigured, SignerPort
-from ..settings import missing_env
+from ..settings import get_env, missing_env
 from ..wrapper import MockSigner
+from ..x402_client import (
+    Authorizer,
+    EthAccountAuthorizer,
+    SettlementResult,
+    X402PaymentClient,
+    X402PaymentError,
+)
+from ..x402_protocol import DEFAULT_FACILITATOR, DEFAULT_NETWORK, normalize_network
 
+# .env.example に並ぶ変数一式。実際に必須なのは鍵だけで、他は既定値がある。
 X402_ENV = ("X402_SIGNER_KEY", "X402_NETWORK", "X402_FACILITATOR_URL")
+X402_REQUIRED_ENV = ("X402_SIGNER_KEY",)
 
 
 @dataclass
@@ -36,25 +48,59 @@ class MockSignerAdapter:
 
 @dataclass
 class X402Signer:
-    """P1: 実際に PAYMENT-SIGNATURE を生成する署名器（未実装）。
+    """x402 の実署名・実決済（署名 -> /verify -> /settle）。
 
-    生成そのものは P1 の作業。ここでは差込口として存在し、鍵が無ければ即エラーにする。
+    既定は Base Sepolia（testnet）＋公開 facilitator。鍵は環境変数からのみ受け取る。
+    blocked の決済ではラッパーがここに到達させない（問題B の強制点は P0 のまま）。
+    決済に失敗したときは X402PaymentError（SignerError）を投げ、ラッパーが当月累計を戻す。
     """
 
     name: str = "x402"
+    network: str = ""
+    facilitator_url: str = ""
+    authorizer: Optional[Authorizer] = None
+    client: Optional[X402PaymentClient] = None
+    settlements: dict = field(default_factory=dict)
+    call_count: int = 0
+    calls: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        missing = missing_env(X402_ENV)
-        if missing:
-            raise NotConfigured(
-                "X402Signer", missing,
-                hint="P1（testnet 先行）で実装します。--signer mock で従来通り動きます。",
+        self.network = normalize_network(self.network or get_env("X402_NETWORK", DEFAULT_NETWORK))
+        self.facilitator_url = self.facilitator_url or get_env("X402_FACILITATOR_URL", DEFAULT_FACILITATOR)
+
+        if self.authorizer is None:
+            missing = missing_env(X402_REQUIRED_ENV)
+            if missing:
+                raise NotConfigured(
+                    "X402Signer", missing,
+                    hint=("testnet の署名鍵が要ります。X402_NETWORK / X402_FACILITATOR_URL は"
+                          f" 既定値（{DEFAULT_NETWORK} / {DEFAULT_FACILITATOR}）があります。"
+                          " --signer mock なら鍵なしで従来通り動きます。"),
+                )
+            try:
+                self.authorizer = EthAccountAuthorizer(private_key=get_env("X402_SIGNER_KEY", ""))
+            except X402PaymentError as exc:
+                raise NotConfigured(
+                    "X402Signer", ["eth-account"],
+                    hint=f"実署名には eth-account が要ります（pip install eth-account）。詳細: {exc.reason}",
+                ) from exc
+
+        if self.client is None:
+            self.client = X402PaymentClient(
+                facilitator_url=self.facilitator_url, network=self.network
             )
 
-    def sign(self, event: NormalizedEvent) -> str:  # pragma: no cover - P1 で実装
-        raise NotImplementedError(
-            "X402Signer.sign は P1（x402 実署名・testnet 先行）で実装します。"
-        )
+    def sign(self, event: NormalizedEvent) -> str:
+        """署名して facilitator で確定させ、PAYMENT-SIGNATURE ヘッダ値を返す。"""
+        self.call_count += 1
+        self.calls.append(event.event_id)
+        result: SettlementResult = self.client.pay(event, self.authorizer)
+        self.settlements[event.event_id] = result
+        return result.payment_header
+
+    @property
+    def payer_address(self) -> str:
+        return getattr(self.authorizer, "address", "")
 
 
 _ = (SignerPort,)  # 型の参照を残す（Protocol の実装漏れを目視で追えるように）

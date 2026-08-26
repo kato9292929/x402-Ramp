@@ -21,6 +21,7 @@ from .normalize import normalize_events
 from .output import read_jsonl, write_jsonl
 from .ports import NotConfigured, VerifyStatus
 from .reconcile import reconcile, write_reconciliation_csv
+from .settlement import SettlementRecord, apply_settlements, summarize, write_settlements
 from .settings import load_dotenv
 from .wrapper import X402PaymentWrapper
 
@@ -74,6 +75,10 @@ class Paths:
     @property
     def chain_verification(self) -> Path:
         return self.out / "chain_verification.jsonl"
+
+    @property
+    def settlements(self) -> Path:
+        return self.out / "settlements.jsonl"
 
 
 def write_verifications(path: Path, verifications) -> Path:
@@ -149,11 +154,40 @@ def step_control(args, config: Config, paths: Paths, adapters: Adapters):
     # 事前ブロック境界を実際に通す: blocked のとき署名器は呼ばれない。
     wrapper = X402PaymentWrapper(engine=engine, sign_fn=adapters.signer)
     decisions = {}
+    records: list[SettlementRecord] = []
+    failed_events: set[str] = set()
     for event in sorted(events, key=lambda e: (e.ts, e.event_id)):
         result = wrapper.pay(event)
         decisions[event.event_id] = result.decision
+        status = result.decision.status.value
+        if result.decision.status is ControlStatus.BLOCKED:
+            records.append(SettlementRecord.not_attempted(
+                event.event_id, f"統制でブロック（{result.decision.rule}）", status))
+        elif result.failed:
+            failed_events.add(event.event_id)
+            records.append(SettlementRecord.failed(
+                event.event_id, result.error_kind, result.error_reason, status))
+            print(f"  ! settlement {result.error_kind} {event.event_id} {result.error_reason}",
+                  file=sys.stderr)
+        else:
+            settlement = getattr(adapters.signer, "settlements", {}).get(event.event_id)
+            if settlement is not None:
+                records.append(SettlementRecord.settled(settlement, status))
 
     stamped = control_mod.apply_decisions(lines, decisions)
+
+    # 実署名を使ったときだけ: 確定した tx hash を書き戻し、成立しなかった決済は起票しない
+    settlements = getattr(adapters.signer, "settlements", None)
+    if settlements is not None:
+        events, stamped = apply_settlements(events, stamped, settlements)
+        write_jsonl(paths.normalized, events)
+        if failed_events:
+            dropped = sum(1 for l in stamped if l.event_id in failed_events)
+            stamped = [l for l in stamped if l.event_id not in failed_events]
+            print(f"[control] 決済不成立 {len(failed_events)}件 / 仕訳から除外した行 {dropped}")
+        write_settlements(paths.settlements, records)
+        print(f"[control] settlements {summarize(records)} -> {paths.settlements}")
+
     write_jsonl(paths.journal, stamped)
 
     counts: dict[str, int] = {}

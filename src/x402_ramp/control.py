@@ -105,6 +105,19 @@ class ControlEngine:
         self.category_usage[ck] = self.category_usage.get(ck, Decimal("0")) + event.amount
         self.cost_center_usage[sk] = self.cost_center_usage.get(sk, Decimal("0")) + event.amount
 
+    def rollback(self, event: NormalizedEvent) -> None:
+        """決済が成立しなかったイベントの累計を戻す。
+
+        判定ロジックは変えない。authorize 済みで加算した分を、決済失敗の事実に合わせて
+        取り消すためだけの操作（P1 の失敗系で使う）。
+        """
+        ck = (event.month, event.category)
+        sk = (event.month, event.cost_center)
+        if ck in self.category_usage:
+            self.category_usage[ck] -= event.amount
+        if sk in self.cost_center_usage:
+            self.cost_center_usage[sk] -= event.amount
+
     def evaluate_all(self, events: Iterable[NormalizedEvent]) -> dict[str, Decision]:
         ordered = sorted(events, key=lambda e: (e.ts, e.event_id))
         return {e.event_id: self.evaluate(e) for e in ordered}
