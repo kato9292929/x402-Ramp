@@ -53,8 +53,13 @@ def build_policy(name: str, config_dir: Path) -> PolicySource:
     return _resolve(POLICIES, "policy", name)(Path(config_dir))
 
 
-def build_ledger(name: str, out_dir: Path, fmt: AccountingFormat) -> LedgerSink:
-    return _resolve(LEDGERS, "ledger", name)(Path(out_dir), fmt)
+def build_ledger(name: str, out_dir: Path, fmt: AccountingFormat,
+                 config_dir: Path | None = None) -> LedgerSink:
+    factory = _resolve(LEDGERS, "ledger", name)
+    kwargs = {}
+    if config_dir is not None and "config_dir" in getattr(factory, "__dataclass_fields__", {}):
+        kwargs["config_dir"] = Path(config_dir)
+    return factory(Path(out_dir), fmt, **kwargs)
 
 
 def build_chain(name: str = DEFAULTS["chain"]) -> ChainVerifier:
@@ -93,6 +98,6 @@ def build_adapters(*, signer: str, policy: str, ledger: str, chain: str,
     return Adapters(
         signer=build_signer(signer),
         policy=build_policy(policy, config_dir),
-        ledger=build_ledger(ledger, out_dir, fmt),
+        ledger=build_ledger(ledger, out_dir, fmt, config_dir),
         chain=build_chain(chain),
     )
