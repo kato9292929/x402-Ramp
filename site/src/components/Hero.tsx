@@ -3,7 +3,10 @@ import { motion, type Variants } from 'framer-motion'
 import { ArrowRightCircle, Fingerprint, LockKeyhole, Zap } from 'lucide-react'
 import { Navbar } from './Navbar'
 
-const VIDEO_SRC =
+// 背景動画。site/public/hero.mp4 を置けばそれが使われ、無ければ指定の
+// CloudFront URL にフォールバックする（<source> は読み込み失敗で次に進む）。
+const LOCAL_VIDEO = `${import.meta.env.BASE_URL}hero.mp4`
+const REMOTE_VIDEO =
   'https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260518_003132_8b7edcb6-c64d-4a52-a9ca-879942e122ad.mp4'
 
 const fadeUp: Variants = {
@@ -31,12 +34,14 @@ export function Hero() {
     >
       <video
         className="absolute inset-0 h-full w-full object-cover"
-        src={VIDEO_SRC}
         autoPlay
         muted
         loop
         playsInline
-      />
+      >
+        <source src={LOCAL_VIDEO} type="video/mp4" />
+        <source src={REMOTE_VIDEO} type="video/mp4" />
+      </video>
 
       <div className="relative z-10">
         <Navbar />
