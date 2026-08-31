@@ -1,93 +1,93 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Menu, X } from 'lucide-react'
 import { Logo } from './Logo'
-import { CtaButton } from './CtaButton'
-import { EASE, REPO_URL } from '../lib'
 
-const LINKS = [
-  { label: 'Overview', href: '#top' },
-  { label: 'How it works', href: '#how-it-works' },
-  { label: 'Status', href: '#status' },
-  { label: 'GitHub', href: REPO_URL },
-]
+const LINKS = ['Vault', 'Plans', 'Install', 'News', 'Help']
 
-function isExternal(href: string) {
-  return href.startsWith('http')
+const EASE = [0.22, 1, 0.36, 1] as const
+
+function PrimaryButton({ className = '' }: { className?: string }) {
+  return (
+    <button
+      type="button"
+      className={`rounded-full px-5 py-2.5 text-sm font-semibold text-white ${className}`}
+      style={{ background: 'var(--color-accent)' }}
+    >
+      Start For Free
+    </button>
+  )
+}
+
+function SecondaryButton({ className = '' }: { className?: string }) {
+  return (
+    <button
+      type="button"
+      className={`rounded-full px-5 py-2.5 text-sm font-semibold ${className}`}
+      style={{ background: 'var(--color-login-bg)', color: 'var(--color-text)' }}
+    >
+      Sign In
+    </button>
+  )
 }
 
 export function Navbar() {
   const [open, setOpen] = useState(false)
 
-  useEffect(() => {
-    document.body.style.overflow = open ? 'hidden' : ''
-    return () => {
-      document.body.style.overflow = ''
-    }
-  }, [open])
-
   return (
     <>
-      <header className="relative z-30 shell flex items-center justify-between px-5 sm:px-8 py-4 sm:py-5">
-        <Logo tone="light" />
+      <nav className="relative z-10 mx-auto flex w-full max-w-[1280px] items-center justify-between px-5 py-4 sm:px-8 sm:py-5">
+        <a href="#" className="flex shrink-0 items-center" aria-label="VaultShield home">
+          <Logo />
+        </a>
 
-        <nav className="hidden md:flex items-center gap-8">
-          {LINKS.map((l) => (
+        <div className="hidden items-center gap-8 md:flex">
+          {LINKS.map((label) => (
             <a
-              key={l.label}
-              href={l.href}
-              {...(isExternal(l.href) ? { target: '_blank', rel: 'noreferrer noopener' } : {})}
-              className="text-sm font-medium transition-opacity hover:opacity-100"
-              style={{ color: 'var(--color-on-dark)', opacity: 0.78 }}
+              key={label}
+              href="#"
+              className="text-sm font-medium opacity-80 transition-opacity hover:opacity-100"
+              style={{ color: 'var(--color-text)' }}
             >
-              {l.label}
+              {label}
             </a>
           ))}
-        </nav>
+        </div>
 
-        <div className="hidden md:flex items-center gap-3">
-          <a
-            href="#quickstart"
-            className="rounded-full px-5 py-2.5 text-sm font-semibold transition-transform hover:scale-[1.03]"
-            style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}
-          >
-            Quickstart
-          </a>
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="rounded-full px-5 py-2.5 text-sm font-semibold text-white transition-transform hover:scale-[1.03]"
-            style={{ background: 'var(--color-accent)' }}
-          >
-            View on GitHub
-          </a>
+        <div className="hidden items-center gap-3 md:flex">
+          <PrimaryButton />
+          <SecondaryButton />
         </div>
 
         <button
           type="button"
           aria-label="Open menu"
           onClick={() => setOpen(true)}
-          className="md:hidden -mr-1 p-1"
-          style={{ color: 'var(--color-on-dark)' }}
+          className="-mr-1 p-1 md:hidden"
+          style={{ color: 'var(--color-text)' }}
         >
-          <Menu size={26} strokeWidth={2} />
+          <Menu size={26} />
         </button>
-      </header>
+      </nav>
 
       <AnimatePresence>
         {open && (
           <>
             <motion.div
-              key="scrim"
+              key="backdrop"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.3 }}
               onClick={() => setOpen(false)}
               className="fixed inset-0 z-40 md:hidden"
-              style={{ background: 'rgba(25,40,55,0.35)', backdropFilter: 'blur(4px)' }}
+              style={{
+                background: 'rgba(25,40,55,0.35)',
+                backdropFilter: 'blur(4px)',
+                WebkitBackdropFilter: 'blur(4px)',
+              }}
             />
+
             <motion.aside
               key="sheet"
               initial={{ x: '100%' }}
@@ -98,7 +98,7 @@ export function Navbar() {
               style={{
                 width: 'min(88vw, 360px)',
                 height: '100dvh',
-                background: 'var(--color-bg)',
+                background: '#CFC8C5',
                 boxShadow: '-12px 0 48px rgba(25,40,55,0.18)',
               }}
             >
@@ -111,34 +111,32 @@ export function Navbar() {
                   className="p-1"
                   style={{ color: 'var(--color-text)' }}
                 >
-                  <X size={24} strokeWidth={2} />
+                  <X size={24} />
                 </button>
               </div>
 
               <div style={{ height: 1, background: 'rgba(25,40,55,0.12)' }} />
 
-              <nav className="flex flex-col px-5 pt-6 gap-5">
-                {LINKS.map((l, i) => (
+              <div className="flex flex-col gap-5 px-5 pt-6">
+                {LINKS.map((label, i) => (
                   <motion.a
-                    key={l.label}
-                    href={l.href}
-                    {...(isExternal(l.href)
-                      ? { target: '_blank', rel: 'noreferrer noopener' }
-                      : {})}
+                    key={label}
+                    href="#"
                     onClick={() => setOpen(false)}
                     initial={{ opacity: 0, x: 18 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ delay: 0.18 + i * 0.07, duration: 0.4, ease: EASE }}
-                    className="font-heading text-xl"
-                    style={{ color: 'var(--color-text)', fontWeight: 600 }}
+                    className="text-xl font-semibold"
+                    style={{ color: 'var(--color-text)' }}
                   >
-                    {l.label}
+                    {label}
                   </motion.a>
                 ))}
-              </nav>
+              </div>
 
-              <div className="mt-auto p-5">
-                <CtaButton href={REPO_URL} fullWidth />
+              <div className="mt-auto flex flex-col gap-3 p-5">
+                <PrimaryButton className="w-full" />
+                <SecondaryButton className="w-full" />
               </div>
             </motion.aside>
           </>
