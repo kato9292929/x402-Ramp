@@ -14,3 +14,6 @@ out/normalized.jsonl
 out/journal_draft.jsonl
 out/journal.jsonl
 out/chain_verification.jsonl
+
+# ランディングページ（site/）のビルド依存
+node_modules/

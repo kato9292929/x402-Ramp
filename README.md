@@ -120,6 +120,20 @@ python3 -m pytest
 - **LLM 呼び出しは 0**：分類は写像表、判定はルール。金額判定にモデルのぶれを入れない。
 - マルチテナント・権限管理・UI は範囲外（CLI とファイル入出力のみ）。
 
+## ランディングページ
+
+公開用のランディングページ（英語）を `site/` に置いています。React + Vite の静的サイトで、
+`npm run build` の出力先は `docs/` です（GitHub Pages の "Deploy from a branch → main / /docs" でそのまま公開できます）。
+
+```bash
+cd site && npm install && npm run build
+```
+
+背景動画・ロゴ・図はすべて本プロジェクト用に生成／作図したもので、フォントは SIL OFL の
+Archivo / Inter を同梱しています。詳細は [`site/README.md`](./site/README.md) を参照してください。
+
+---
+
 ## ライセンス
 
 [MIT](./LICENSE) で公開しています。
